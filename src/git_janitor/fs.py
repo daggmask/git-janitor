@@ -16,7 +16,7 @@ def find_git_folders(root: Path, max_depth: int) -> list[Path]:
 
 
 def _walk_for_git_folders(folder: Path, levels_left: int) -> Iterator[Path]:
-    if (folder / ".git").exists():
+    if _has_git_entry(folder):
         yield folder
     if levels_left == 0:
         return
@@ -26,6 +26,13 @@ def _walk_for_git_folders(folder: Path, levels_left: int) -> Iterator[Path]:
         return
     for subfolder in subfolders:
         yield from _walk_for_git_folders(Path(subfolder.path), levels_left - 1)
+
+
+def _has_git_entry(folder: Path) -> bool:
+    try:
+        return (folder / ".git").exists()
+    except OSError:
+        return False
 
 
 def _is_folder_to_search(entry: os.DirEntry[str]) -> bool:

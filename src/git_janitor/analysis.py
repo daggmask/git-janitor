@@ -33,6 +33,8 @@ def _status_and_reason(facts: WorktreeFacts, now: datetime, idle_days: int) -> t
     if facts.changed_file_count:
         changed_files = _count_with_noun(facts.changed_file_count, "file")
         return Status.KEEP, f"uncommitted changes in {changed_files}"
+    if facts.nested_repositories:
+        return Status.KEEP, f"ignored repository inside: {', '.join(facts.nested_repositories)}"
     if facts.stash_count:
         stashes = _count_with_noun(facts.stash_count, "stash", "stashes")
         return Status.KEEP, f"{stashes} on this branch"
@@ -41,12 +43,16 @@ def _status_and_reason(facts: WorktreeFacts, now: datetime, idle_days: int) -> t
         return Status.KEEP, f"{unpushed_commits} not pushed"
     if _is_recently_used(facts.last_used_at, now, idle_days):
         return Status.KEEP, f"used {_age_in_words(facts.last_used_at, now)}, may still be in use"
-    return _status_from_merge_checks(facts.merge_checks)
+    return _status_from_merge_checks(facts.merge_checks, facts.missing_target_branches)
 
 
-def _status_from_merge_checks(merge_checks: tuple[MergeCheck, ...]) -> tuple[Status, str]:
+def _status_from_merge_checks(
+    merge_checks: tuple[MergeCheck, ...], missing_target_branches: tuple[str, ...]
+) -> tuple[Status, str]:
+    if not merge_checks and missing_target_branches:
+        return Status.KEEP, f"target not found here: {', '.join(missing_target_branches)}"
     if not merge_checks:
-        return Status.KEEP, "no target branch to check against, use --target"
+        return Status.KEEP, "origin/HEAD not set, run git remote set-head origin -a or use --target"
     for check in merge_checks:
         if check.commits_ahead_of_target == 0:
             return Status.SAFE, f"already in {check.target_branch}"

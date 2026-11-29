@@ -1,8 +1,10 @@
+import json
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import add_worktree, commit_file, git
@@ -95,6 +97,24 @@ def test_git_error_last_line_skips_warnings() -> None:
     error = janitor_git.GitError(["status"], Path("."), 128, "warning: x\nfatal: y\n")
 
     assert error.last_line == "fatal: y"
+
+
+def test_git_error_last_line_skips_hints_after_the_error() -> None:
+    stderr = (
+        "fatal: detected dubious ownership in repository at 'C:/x'\n"
+        "To add an exception for this directory, call:\n"
+        "\n"
+        "\tgit config --global --add safe.directory C:/x\n"
+    )
+    error = janitor_git.GitError(["status"], Path("."), 128, stderr)
+
+    assert error.last_line == "fatal: detected dubious ownership in repository at 'C:/x'"
+
+
+def test_parse_ignored_folders_keeps_only_folders() -> None:
+    output = "? new.txt\n! local.env\n! vendor/\n! build/out/\n"
+
+    assert janitor_git.parse_ignored_folders(output) == [Path("vendor"), Path("build/out")]
 
 
 def test_parse_stash_branch_names_handles_both_subject_forms() -> None:
@@ -497,3 +517,137 @@ def test_cli_scan_empty_folder(tmp_path: Path) -> None:
     empty.mkdir()
 
     assert "No git repositories found" in run_scan_command(str(empty))
+
+
+def test_target_that_does_not_exist_is_named_in_reason(repo_with_remote: Path) -> None:
+    worktree = add_worktree(repo_with_remote, "fresh")
+
+    options = ScanOptions(target_branches=("origin/dev",), idle_days=0)
+    verdict = verdicts_by_path(repo_with_remote.parent, options)[worktree.resolve()]
+
+    assert verdict.status is Status.KEEP
+    assert verdict.reason == "target not found here: origin/dev"
+
+
+def test_json_output_lists_every_worktree(repo_with_remote: Path) -> None:
+    worktree = add_worktree(repo_with_remote, "fresh")
+
+    output = run_scan_command(str(repo_with_remote.parent), "--idle-days", "0", "--json")
+
+    result = json.loads(output)
+    by_branch = {row["branch"]: row for row in result["worktrees"]}
+    assert by_branch["fresh"]["status"] == "safe"
+    assert Path(by_branch["fresh"]["path"]).resolve() == worktree.resolve()
+    assert by_branch["main"]["reason"] == "main working tree"
+    assert result["removals"] == []
+
+
+def test_json_with_delete_reports_removals(repo_with_remote: Path) -> None:
+    worktree = add_worktree(repo_with_remote, "fresh")
+
+    output = run_scan_command(
+        str(repo_with_remote.parent), "--idle-days", "0", "--delete", "--json"
+    )
+
+    removals = json.loads(output)["removals"]
+    assert [Path(removal["path"]).resolve() for removal in removals] == [worktree.resolve()]
+    assert removals[0]["error"] is None
+    assert not worktree.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="test folder name needs brackets")
+def test_folder_name_with_brackets_is_printed_as_is(repo_with_remote: Path) -> None:
+    git(repo_with_remote, "worktree", "add", "-q", "-b", "odd", "../app[red]", "origin/main")
+
+    output = run_scan_command(str(repo_with_remote.parent), "--idle-days", "0")
+
+    assert "app[red]" in output
+
+
+def test_unreadable_git_entry_does_not_stop_the_scan(
+    repo_with_remote: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    locked_away = repo_with_remote.parent / "locked-away"
+    locked_away.mkdir()
+    real_exists = Path.exists
+
+    def exists_denied_in_locked_away(self: Path, *args: Any, **kwargs: Any) -> bool:
+        if self.parent.name == "locked-away":
+            raise PermissionError("access denied")
+        return real_exists(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", exists_denied_in_locked_away)
+
+    verdicts = verdicts_by_path(repo_with_remote.parent)
+
+    assert repo_with_remote.resolve() in verdicts
+
+
+def test_untracked_files_count_even_when_config_hides_them(repo_with_remote: Path) -> None:
+    worktree = add_worktree(repo_with_remote, "hidden")
+    git(repo_with_remote, "config", "status.showUntrackedFiles", "no")
+    (worktree / "notes.txt").write_text("only copy\n", encoding="utf-8")
+
+    verdict = verdicts_by_path(repo_with_remote.parent)[worktree.resolve()]
+    run_scan_command(str(repo_with_remote.parent), "--idle-days", "0", "--delete")
+
+    assert verdict.reason == "uncommitted changes in 1 file"
+    assert (worktree / "notes.txt").exists()
+
+
+def test_ignored_repository_inside_worktree_keeps_it(repo_with_remote: Path) -> None:
+    worktree = add_worktree(repo_with_remote, "vendored")
+    (worktree / ".gitignore").write_text("vendor/\n", encoding="utf-8")
+    git(worktree, "add", ".gitignore")
+    git(worktree, "commit", "-q", "-m", "ignore vendor")
+    git(worktree, "push", "-q", "origin", "vendored:main")
+    git(repo_with_remote, "fetch", "-q", "origin")
+    nested = worktree / "vendor" / "lib"
+    nested.mkdir(parents=True)
+    git(nested, "init", "-q", "-b", "main")
+    commit_file(nested, "unpushed.txt")
+
+    verdict = verdicts_by_path(repo_with_remote.parent)[worktree.resolve()]
+    run_scan_command(str(repo_with_remote.parent), "--idle-days", "0", "--delete")
+
+    assert verdict.reason == "ignored repository inside: vendor/lib"
+    assert (nested / "unpushed.txt").exists()
+
+
+def test_ignored_build_output_does_not_keep_it(repo_with_remote: Path) -> None:
+    worktree = add_worktree(repo_with_remote, "built")
+    (worktree / ".gitignore").write_text("out/\n", encoding="utf-8")
+    git(worktree, "add", ".gitignore")
+    git(worktree, "commit", "-q", "-m", "ignore out")
+    git(worktree, "push", "-q", "origin", "built:main")
+    git(repo_with_remote, "fetch", "-q", "origin")
+    (worktree / "out").mkdir()
+    (worktree / "out" / "app.dll").write_text("binary\n", encoding="utf-8")
+
+    verdict = verdicts_by_path(repo_with_remote.parent)[worktree.resolve()]
+
+    assert verdict.status is Status.SAFE
+
+
+def test_git_dir_from_caller_does_not_redirect_the_scan(
+    repo_with_remote: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worktree = add_worktree(repo_with_remote, "dirty")
+    (worktree / "wip.txt").write_text("wip\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_DIR", str(repo_with_remote / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(repo_with_remote))
+
+    verdict = verdicts_by_path(repo_with_remote.parent)[worktree.resolve()]
+
+    assert verdict.reason == "uncommitted changes in 1 file"
+
+
+def test_missing_git_stops_the_cli_with_a_clear_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", "")
+
+    result = CliRunner().invoke(app, ["scan", str(tmp_path)])
+
+    assert result.exit_code == 2
+    assert "git not found on PATH" in result.output

@@ -8,6 +8,8 @@ from git_janitor import fs, git
 from git_janitor.analysis import classify_worktree
 from git_janitor.models import MergeCheck, Verdict, WorktreeEntry, WorktreeFacts
 
+NESTED_REPOSITORY_DEPTH = 3
+
 
 @dataclass(frozen=True)
 class ScanOptions:
@@ -22,6 +24,7 @@ class _RepositoryInfo:
     worktrees: tuple[WorktreeEntry, ...]
     target_branches: tuple[str, ...]
     stash_branch_names: tuple[str, ...]
+    missing_target_branches: tuple[str, ...] = ()
     load_failure: str | None = None
 
 
@@ -78,10 +81,14 @@ def _load_repository(folder: Path, requested_targets: tuple[str, ...]) -> _Repos
     except git.GitError as error:
         return _failed_repository((_unreadable_folder(folder),), error)
     try:
+        target_branches = _existing_target_branches(folder, requested_targets)
         return _RepositoryInfo(
             worktrees=worktrees,
-            target_branches=_existing_target_branches(folder, requested_targets),
+            target_branches=target_branches,
             stash_branch_names=tuple(git.stash_branch_names(folder)),
+            missing_target_branches=tuple(
+                branch for branch in requested_targets if branch not in target_branches
+            ),
         )
     except git.GitError as error:
         return _failed_repository(worktrees, error)
@@ -135,6 +142,7 @@ def _read_worktree_facts(
         worktree=worktree,
         folder_exists=True,
         changed_file_count=git.changed_file_count(path),
+        nested_repositories=_nested_repositories_in_ignored_folders(path),
         last_commit_at=git.last_commit_time(path),
         last_used_at=fs.last_used_time(git.worktree_git_dir(path)),
         contains_current_directory=fs.is_inside_folder(options.current_directory, path),
@@ -143,7 +151,16 @@ def _read_worktree_facts(
         merge_checks=tuple(
             _check_merged_into(path, branch) for branch in repository.target_branches
         ),
+        missing_target_branches=repository.missing_target_branches,
         is_forced=path.resolve() in options.forced_paths,
+    )
+
+
+def _nested_repositories_in_ignored_folders(worktree_path: Path) -> tuple[str, ...]:
+    return tuple(
+        (ignored_folder / nested.relative_to(worktree_path / ignored_folder)).as_posix()
+        for ignored_folder in git.ignored_folders(worktree_path)
+        for nested in fs.find_git_folders(worktree_path / ignored_folder, NESTED_REPOSITORY_DEPTH)
     )
 
 

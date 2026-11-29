@@ -37,12 +37,14 @@ class WorktreeFacts:
     worktree: WorktreeEntry
     folder_exists: bool
     changed_file_count: int = 0
+    nested_repositories: tuple[str, ...] = ()
     last_commit_at: datetime | None = None
     last_used_at: datetime | None = None
     contains_current_directory: bool = False
     stash_count: int = 0
     unpushed_commit_count: int = 0
     merge_checks: tuple[MergeCheck, ...] = ()
+    missing_target_branches: tuple[str, ...] = ()
     is_forced: bool = False
     git_failure: str | None = None
 

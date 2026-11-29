@@ -15,6 +15,9 @@ class GitError(Exception):
     @property
     def last_line(self) -> str:
         stderr_lines = self.stderr.strip().splitlines()
+        error_lines = [line for line in stderr_lines if line.startswith(("fatal:", "error:"))]
+        if error_lines:
+            return error_lines[-1]
         return stderr_lines[-1] if stderr_lines else str(self)
 
 
@@ -26,8 +29,27 @@ TURN_OFF_FSMONITOR_AND_SIGNATURE_CHECKS = (
 )
 
 
+REPOSITORY_OVERRIDES_FROM_CALLER = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_CEILING_DIRECTORIES",
+    }
+)
+
+
 def _noninteractive_git_env() -> dict[str, str]:
-    return {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+    caller_env = {
+        name: value
+        for name, value in os.environ.items()
+        if name.upper() not in REPOSITORY_OVERRIDES_FROM_CALLER
+    }
+    return {**caller_env, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
 
 
 def _run_git_allowing_failure(
@@ -105,8 +127,25 @@ def _worktree_entry(
 
 
 def changed_file_count(path: Path) -> int:
-    status_output = _run_git(["status", "--porcelain=v2"], path)
+    status_output = _run_git(
+        ["status", "--porcelain=v2", "--untracked-files=all", "--ignore-submodules=none"], path
+    )
     return sum(1 for line in status_output.splitlines() if line and not line.startswith("#"))
+
+
+def ignored_folders(path: Path) -> list[Path]:
+    status_output = _run_git(
+        ["status", "--porcelain=v2", "--ignored=matching", "--untracked-files=normal"], path
+    )
+    return parse_ignored_folders(status_output)
+
+
+def parse_ignored_folders(output: str) -> list[Path]:
+    return [
+        Path(line.removeprefix("! ").rstrip("/"))
+        for line in output.splitlines()
+        if line.startswith("! ") and line.endswith("/")
+    ]
 
 
 def last_commit_time(path: Path) -> datetime | None:

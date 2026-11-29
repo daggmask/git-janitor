@@ -1,4 +1,6 @@
 import io
+import json
+import shutil
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -6,6 +8,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from git_janitor import __version__
@@ -65,7 +68,11 @@ def scan(
         list[Path] | None,
         typer.Option(help="Treat this worktree as safe even if it is not. Repeat per folder."),
     ] = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the result as JSON for scripts.")
+    ] = False,
 ) -> None:
+    _exit_if_git_is_missing()
     forced_paths = frozenset(path.resolve() for path in force or [])
     options = ScanOptions(
         target_branches=tuple(target or []),
@@ -79,6 +86,9 @@ def scan(
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(1) from error
     _exit_if_forced_path_was_not_scanned(forced_paths, verdicts)
+    if as_json:
+        _print_json(verdicts, remove_safe_and_prune_zombies(verdicts) if delete else [])
+        return
     if not verdicts:
         typer.echo(f"No git repositories found under {root}")
         return
@@ -90,6 +100,12 @@ def scan(
         console.print(_dry_run_summary(verdicts))
 
 
+def _exit_if_git_is_missing() -> None:
+    if shutil.which("git") is None:
+        typer.echo("error: git not found on PATH. Install git or add it to PATH.", err=True)
+        raise typer.Exit(2)
+
+
 def _exit_if_forced_path_was_not_scanned(
     forced_paths: frozenset[Path], verdicts: list[Verdict]
 ) -> None:
@@ -99,6 +115,28 @@ def _exit_if_forced_path_was_not_scanned(
         missing = ", ".join(str(path) for path in missing_paths)
         typer.echo(f"error: --force names no worktree found in the scan: {missing}", err=True)
         raise typer.Exit(2)
+
+
+def _print_json(verdicts: list[Verdict], removals: list[RemovalResult]) -> None:
+    result = {
+        "worktrees": [_verdict_as_dict(verdict) for verdict in verdicts],
+        "removals": [{"path": str(removal.path), "error": removal.error} for removal in removals],
+    }
+    typer.echo(json.dumps(result, indent=2, ensure_ascii=False))
+    if any(removal.error for removal in removals):
+        raise typer.Exit(1)
+
+
+def _verdict_as_dict(verdict: Verdict) -> dict[str, str | bool | None]:
+    return {
+        "path": str(verdict.path),
+        "main_worktree": str(verdict.main_worktree_path),
+        "branch": verdict.branch,
+        "status": verdict.status.value,
+        "reason": verdict.reason,
+        "last_commit_at": verdict.last_commit_at.isoformat() if verdict.last_commit_at else None,
+        "forced": verdict.is_forced,
+    }
 
 
 def _dry_run_summary(verdicts: list[Verdict]) -> str:
@@ -114,9 +152,9 @@ def _dry_run_summary(verdicts: list[Verdict]) -> str:
 
 def _print_removal_results(console: Console, results: list[RemovalResult], root: Path) -> None:
     for result in results:
-        shown_path = _path_relative_to_root(result.path, root)
+        shown_path = escape(_path_relative_to_root(result.path, root))
         if result.error:
-            console.print(f"[red]failed[/] {shown_path}: {result.error}")
+            console.print(f"[red]failed[/] {shown_path}: {escape(result.error)}")
         else:
             console.print(f"[green]removed[/] {shown_path}")
     if any(result.error for result in results):
@@ -134,11 +172,11 @@ def _verdict_table(verdicts: list[Verdict], root: Path) -> Table:
     for verdict in verdicts:
         color = STATUS_COLOR[verdict.status]
         table.add_row(
-            _path_relative_to_root(verdict.path, root),
-            verdict.branch or "-",
+            escape(_path_relative_to_root(verdict.path, root)),
+            escape(verdict.branch or "-"),
             f"[{color}]{verdict.status.value}[/]",
             _compact_age(verdict.last_commit_at, now),
-            verdict.reason,
+            escape(verdict.reason),
         )
     return table
 

@@ -196,6 +196,12 @@ def test_no_target_means_keep() -> None:
     assert "--target" in verdict.reason
 
 
+def test_target_that_does_not_exist_is_named_in_reason() -> None:
+    verdict = verdict_for(merge_checks=(), missing_target_branches=("origin/dev",))
+    assert verdict.status is Status.KEEP
+    assert verdict.reason == "target not found here: origin/dev"
+
+
 def test_detached_head_is_classified_like_a_branch() -> None:
     verdict = verdict_for(worktree=worktree_with(branch=None, is_detached=True))
     assert verdict.status is Status.SAFE

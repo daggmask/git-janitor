@@ -35,13 +35,13 @@ No network access, no accounts, no configuration files. It reads what your local
 From the latest [GitHub release](https://github.com/daggmask/git-janitor/releases/latest):
 
 ```bash
-pipx install https://github.com/daggmask/git-janitor/releases/download/v0.1.0/git_janitor-0.1.0-py3-none-any.whl
+pipx install https://github.com/daggmask/git-janitor/releases/download/v0.1.1/git_janitor-0.1.1-py3-none-any.whl
 ```
 
 or with uv:
 
 ```bash
-uv tool install https://github.com/daggmask/git-janitor/releases/download/v0.1.0/git_janitor-0.1.0-py3-none-any.whl
+uv tool install https://github.com/daggmask/git-janitor/releases/download/v0.1.1/git_janitor-0.1.1-py3-none-any.whl
 ```
 
 Once it is on PyPI, `pipx install git-janitor` or `uv tool install git-janitor` does the same.

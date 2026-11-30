@@ -1,6 +1,6 @@
 # Hemuppgift 4: deployment, polering och paketering
 
-Grenen `scan-and-delete`. Main har bara Del A-analysen av Beszel, så koden når main först när grenen mergas.
+Koden byggdes på `scan-and-delete` och är mergad till main. Live på https://github.com/daggmask/git-janitor/releases/latest.
 
 ## Steg 1: implementation
 
@@ -18,6 +18,12 @@ GitHub Releases, eftersom det är ett CLI-verktyg. PyPI är förberett men avst�
 - `release.yml`: startar när CI blivit grön efter en push till main. Bygger wheel och sdist och skapar releasen `v<version>` om taggen inte redan finns. Inga hemligheter, den använder bara `GITHUB_TOKEN`.
 - PyPI-jobbet använder trusted publishing, så ingen token sparas. Det körs bara när repo-variabeln `PUBLISH_TO_PYPI` är `true`.
 - Versionen står bara i `src/git_janitor/__init__.py`. Den stod tidigare även i `pyproject.toml` och kunde glida isär.
+
+Verifierat på GitHub:
+
+- Mergen till main: CI grön på alla sex kombinationer, och sedan skapades `v0.1.0` med wheel och sdist.
+- Ändring och push till main (version 0.1.1): CI grön igen, och `v0.1.1` skapades utan att jag gjorde något mer.
+- Installation med `pipx install <release-url>` på en dator där bara Python fanns. `git janitor scan` på demomappen gav samma tabell som lokalt.
 
 ## Steg 3: polering
 
